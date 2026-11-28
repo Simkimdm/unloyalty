@@ -505,4 +505,19 @@ func TestShareGroupEndpoint(t *testing.T) {
 	if len(export.Cards) != 1 || export.Cards[0].Name != "Shop" || len(export.Groups) != 1 {
 		t.Fatalf("bob export: %+v", export)
 	}
+
+	// IDOR check: Bob can't share a group that exists only in Alice's namespace. The 404 is the same
+	// "No such group or user" as for a nonexistent one, so the endpoint leaks neither groups nor usernames.
+	privateGroup := "01900000-0000-7000-8000-0000000000cc"
+	if res := h.do("POST", "/api/sync", alice, syncRequest{GroupChanges: []store.Group{wireGroup(privateGroup, "Private", "2026-01-01T11:00:00.000Z")}}); res.status != http.StatusOK {
+		t.Fatalf("seed private group: %d %s", res.status, res.body)
+	}
+	if res := h.do("POST", "/api/groups/share", bob, shareGroupRequest{GroupID: privateGroup, Username: "alice"}); res.status != http.StatusNotFound || res.errorCode() != codeNotFound {
+		t.Fatalf("bob sharing alice's private group: %d %s", res.status, res.body)
+	}
+	// And Alice's copy of it is untouched (still exactly one group, hers).
+	h.do("GET", "/api/export", alice, nil).json(&export)
+	if len(export.Groups) != 2 {
+		t.Fatalf("alice groups after bob's attempt: %+v", export.Groups)
+	}
 }

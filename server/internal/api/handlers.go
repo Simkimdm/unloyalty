@@ -222,7 +222,8 @@ func (s *Server) handleShareGroup(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	s.log.Info("group shared", "user", userFrom(r.Context()).ID, "group", req.GroupID, "cards", res.Cards)
+	// No group/card ids in the log, same redaction rule as redactPath for /card/... URLs.
+	s.log.Info("group shared", "user", userFrom(r.Context()).ID, "cards", res.Cards)
 	writeJSON(w, http.StatusOK, res)
 }
 
