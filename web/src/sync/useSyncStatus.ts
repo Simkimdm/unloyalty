@@ -12,6 +12,10 @@ export interface SyncView extends SyncStatus {
 export function useSyncStatus(): SyncView | undefined {
   const [status, setStatus] = useState(getSyncStatus);
   useEffect(() => subscribeSyncStatus(() => setStatus(getSyncStatus())), []);
-  const pending = useLiveQuery(() => db.cards.where('dirty').above(0).count(), []);
+  const pending = useLiveQuery(async () => {
+    const cards = await db.cards.where('dirty').above(0).count();
+    const groups = await db.groups.where('dirty').above(0).count();
+    return cards + groups;
+  }, []);
   return pending === undefined ? undefined : { ...status, pending };
 }

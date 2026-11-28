@@ -41,12 +41,30 @@ const idA = "01900000-0000-7000-8000-000000000001"
 
 func sync(t *testing.T, s *Store, userID string, cursor int64, changes ...Card) SyncResult {
 	t.Helper()
-	res, err := s.Sync(ctx, userID, cursor, changes)
+	res, err := s.Sync(ctx, userID, cursor, changes, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return res
 }
+
+func syncGroups(t *testing.T, s *Store, userID string, cursor int64, changes ...Group) SyncResult {
+	t.Helper()
+	res, err := s.Sync(ctx, userID, cursor, nil, changes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func group(id, name, updatedAt string) Group {
+	return Group{
+		ID: id, Name: name, SortOrder: 1,
+		CreatedAt: "2026-01-01T00:00:00.000Z", UpdatedAt: updatedAt,
+	}
+}
+
+const groupID = "01900000-0000-7000-8000-000000000010"
 
 func byID(cards []Card) map[string]Card {
 	m := map[string]Card{}
@@ -175,7 +193,7 @@ func TestSyncIsolatesUsers(t *testing.T) {
 func TestSyncCursorAhead(t *testing.T) {
 	s, _ := openTemp(t)
 	u := mustUser(t, s, "alice")
-	if _, err := s.Sync(ctx, u.ID, 5, nil); !errors.Is(err, ErrCursorAhead) {
+	if _, err := s.Sync(ctx, u.ID, 5, nil, nil); !errors.Is(err, ErrCursorAhead) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -191,6 +209,115 @@ func TestCreateUserFirstOnlyAndUniqueness(t *testing.T) {
 	}
 	if _, err := s.CreateUser(ctx, "ALICE", "h", false, now); !errors.Is(err, ErrUsernameTaken) {
 		t.Fatalf("case-insensitive duplicate: %v", err)
+	}
+}
+
+func TestSyncGroupsLastWriteWins(t *testing.T) {
+	s, _ := openTemp(t)
+	u := mustUser(t, s, "alice")
+
+	r1 := syncGroups(t, s, u.ID, 0, group(groupID, "Shops", "2026-01-01T10:00:00.000Z"))
+	if r1.Cursor != 1 || len(r1.GroupChanges) != 1 || r1.GroupChanges[0].Name != "Shops" || len(r1.Changes) != 0 {
+		t.Fatalf("insert group: %+v", r1)
+	}
+	// Stale edit loses and is answered with the winner; equal timestamps keep the stored row.
+	stale := syncGroups(t, s, u.ID, r1.Cursor, group(groupID, "stale", "2026-01-01T09:00:00.000Z"))
+	if stale.Cursor != r1.Cursor || stale.GroupChanges[0].Name != "Shops" {
+		t.Fatalf("stale group: %+v", stale)
+	}
+	newer := syncGroups(t, s, u.ID, r1.Cursor, group(groupID, "Shops & cafés", "2026-01-02T10:00:00.000Z"))
+	if newer.Cursor != 2 || newer.GroupChanges[0].Name != "Shops & cafés" {
+		t.Fatalf("newer group: %+v", newer)
+	}
+	// A caught-up pull sees nothing; groups and cards share one revision counter.
+	if empty := syncGroups(t, s, u.ID, newer.Cursor); len(empty.GroupChanges) != 0 || len(empty.Changes) != 0 {
+		t.Fatalf("caught-up pull: %+v", empty)
+	}
+}
+
+func TestShareGroupCopiesGroupAndCardsToAnotherUser(t *testing.T) {
+	s, _ := openTemp(t)
+	alice := mustUser(t, s, "alice")
+	bob := mustUser(t, s, "bob")
+
+	c1 := card(idA, "Shop A", "2026-01-01T10:00:00.000Z")
+	c1.GroupID = new(groupID)
+	c2 := card("01900000-0000-7000-8000-000000000002", "Shop B", "2026-01-01T10:00:00.000Z")
+	c2.GroupID = new(groupID)
+	other := card("01900000-0000-7000-8000-000000000003", "Not in group", "2026-01-01T10:00:00.000Z")
+	r1 := sync(t, s, alice.ID, 0, c1, c2, other)
+	syncGroups(t, s, alice.ID, r1.Cursor, group(groupID, "Shops", "2026-01-01T10:00:00.000Z"))
+
+	res, err := s.ShareGroup(ctx, alice.ID, groupID, "BOB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Group || res.Cards != 2 {
+		t.Fatalf("share result: %+v", res)
+	}
+
+	// Bob's next sync pulls the group and both cards, scoped to his account; Alice's rows are untouched.
+	pull := sync(t, s, bob.ID, 0)
+	if len(pull.Changes) != 2 || len(pull.GroupChanges) != 1 {
+		t.Fatalf("bob pull: %+v / %+v", pull.Changes, pull.GroupChanges)
+	}
+	for _, c := range pull.Changes {
+		if c.GroupID == nil || *c.GroupID != groupID {
+			t.Fatalf("copied card lost its group: %+v", c)
+		}
+	}
+	aliceCards, err := s.ActiveCards(ctx, alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(aliceCards) != 3 {
+		t.Fatalf("alice's cards changed: %+v", aliceCards)
+	}
+	// The shared rows live under Bob: his export has them, Alice's still has exactly her own three.
+	var bobGroups []Group
+	bobGroups, err = s.ActiveGroups(ctx, bob.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bobGroups) != 1 || bobGroups[0].Name != "Shops" {
+		t.Fatalf("bob groups: %+v", bobGroups)
+	}
+
+	// Re-sharing after Bob edited his copy must not clobber his newer row (last-write-wins).
+	bobEdit := card(idA, "Bob renamed", "2999-01-01T00:00:00.000Z")
+	bobEdit.GroupID = new(groupID)
+	sync(t, s, bob.ID, pull.Cursor, bobEdit)
+	if _, err := s.ShareGroup(ctx, alice.ID, groupID, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	got := byID(sync(t, s, bob.ID, 0).Changes)
+	if got[idA].Name != "Bob renamed" {
+		t.Fatalf("re-share clobbered bob's newer edit: %+v", got[idA])
+	}
+}
+
+func TestShareGroupErrors(t *testing.T) {
+	s, _ := openTemp(t)
+	alice := mustUser(t, s, "alice")
+	mustUser(t, s, "bob")
+	r1 := syncGroups(t, s, alice.ID, 0, group(groupID, "Shops", "2026-01-01T10:00:00.000Z"))
+	_ = r1
+
+	if _, err := s.ShareGroup(ctx, alice.ID, groupID, "nobody"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown user: %v", err)
+	}
+	if _, err := s.ShareGroup(ctx, alice.ID, "01900000-0000-7000-8000-0000000000ff", "bob"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown group: %v", err)
+	}
+	if _, err := s.ShareGroup(ctx, alice.ID, groupID, "alice"); !errors.Is(err, ErrSelfShare) {
+		t.Fatalf("self share: %v", err)
+	}
+	// A deleted group can't be shared.
+	del := group(groupID, "Shops", "2026-01-02T00:00:00.000Z")
+	del.Deleted = true
+	syncGroups(t, s, alice.ID, 1, del)
+	if _, err := s.ShareGroup(ctx, alice.ID, groupID, "bob"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleted group: %v", err)
 	}
 }
 

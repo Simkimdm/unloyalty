@@ -5,17 +5,24 @@ import { uuidv7 } from '../lib/uuidv7';
 import { localChanged } from './events';
 import { db, type Card } from './schema';
 
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 export interface CardInput {
   name: string;
   format: FormatId;
   value: string;
   color?: string;
   notes?: string;
+  /** Group to put the card in; null/undefined = no group. */
+  groupId?: string | null;
 }
 
 export const NAME_MAX = 100;
 export const NOTES_MAX = 1000;
 export const COLOR_RE = /^#[0-9a-f]{6}$/;
+
+/** How long a deleted card stays in the trash before it is permanently deleted. */
+export const TRASH_TTL_DAYS = 30;
 
 /** Returns a user-facing error, or null if the fields are storable as-is. */
 export function validateCardInput(input: CardInput): string | null {
@@ -28,6 +35,7 @@ export function validateCardInput(input: CardInput): string | null {
   if (value.value !== input.value) return 'Barcode value is not normalised';
   if (input.color !== undefined && !COLOR_RE.test(input.color)) return 'Colour must be a #rrggbb hex value';
   if (input.notes !== undefined && input.notes.length > NOTES_MAX) return `Notes must be at most ${NOTES_MAX} characters`;
+  if (input.groupId != null && !UUID_RE.test(input.groupId)) return 'Invalid group';
   return null;
 }
 
@@ -39,18 +47,30 @@ function cleanInput(input: CardInput): CardInput {
     value: input.value,
     ...(input.color ? { color: input.color } : {}),
     ...(notes ? { notes } : {}),
+    groupId: input.groupId ?? null,
   };
+}
+
+/** Throws if the input points at a group that doesn't exist (or is deleted) on this device. */
+async function checkGroupExists(groupId: string | null): Promise<void> {
+  if (!groupId) return;
+  const group = await db.groups.get(groupId);
+  if (!group || group.deleted) throw new Error('Group not found');
 }
 
 export async function addCard(input: CardInput): Promise<Card> {
   const error = validateCardInput(input);
   if (error) throw new Error(error);
+  const clean = cleanInput(input);
+  await checkGroupExists(clean.groupId ?? null);
   const card = await db.transaction('rw', db.cards, async () => {
     const last = await db.cards.orderBy('sortOrder').last();
     const now = nowIso();
+    const { groupId, ...rest } = clean;
     const created: Card = {
       id: uuidv7(),
-      ...cleanInput(input),
+      ...rest,
+      ...(groupId ? { groupId } : {}),
       sortOrder: (last?.sortOrder ?? 0) + 1,
       createdAt: now,
       updatedAt: now,
@@ -64,25 +84,91 @@ export async function addCard(input: CardInput): Promise<Card> {
   return card;
 }
 
-/** Replace the editable fields of a card (name, barcode, colour, notes). */
+/** Replace the editable fields of a card (name, barcode, colour, notes, group). */
 export async function updateCard(id: string, input: CardInput): Promise<void> {
   const error = validateCardInput(input);
   if (error) throw new Error(error);
+  const clean = cleanInput(input);
+  await checkGroupExists(clean.groupId ?? null);
   await db.transaction('rw', db.cards, async () => {
     const card = await db.cards.get(id);
     if (!card || card.deleted) throw new Error('Card not found');
-    const { color: _c, notes: _n, ...rest } = card;
-    await db.cards.put({ ...rest, ...cleanInput(input), updatedAt: nextUpdatedAt(card.updatedAt), dirty: card.dirty + 1 });
+    const { color: _c, notes: _n, groupId: _g, ...rest } = card;
+    const { groupId, ...cleanRest } = clean;
+    const next: Card = { ...rest, ...cleanRest, ...(groupId ? { groupId } : {}), updatedAt: nextUpdatedAt(card.updatedAt), dirty: card.dirty + 1 };
+    await db.cards.put(next);
   });
   localChanged();
 }
 
-/** Soft-delete: the tombstone syncs so other devices drop the card too. */
+/** Move a card to the trash: the tombstone syncs so other devices hide it too. */
 export async function deleteCard(id: string): Promise<void> {
   await db.transaction('rw', db.cards, async () => {
     const card = await db.cards.get(id);
     if (!card || card.deleted) return;
     await db.cards.update(id, { deleted: 1, updatedAt: nextUpdatedAt(card.updatedAt), dirty: card.dirty + 1 });
+  });
+  localChanged();
+}
+
+/** Bring a trashed card back to the wallet. */
+export async function restoreCard(id: string): Promise<void> {
+  await db.transaction('rw', db.cards, async () => {
+    const card = await db.cards.get(id);
+    if (!card || !card.deleted) return;
+    await db.cards.update(id, { deleted: 0, purged: 0, updatedAt: nextUpdatedAt(card.updatedAt), dirty: card.dirty + 1 });
+  });
+  localChanged();
+}
+
+/** Permanently delete a trashed card. The tombstone row stays (flagged purged) so older devices don't resurrect it. */
+async function purgeCards(cards: Card[]): Promise<number> {
+  if (cards.length === 0) return 0;
+  await db.transaction('rw', db.cards, async () => {
+    for (const card of cards) {
+      await db.cards.update(card.id, { purged: 1, updatedAt: nextUpdatedAt(card.updatedAt), dirty: card.dirty + 1 });
+    }
+  });
+  localChanged();
+  return cards.length;
+}
+
+/** Permanently delete one trashed card. */
+export async function purgeCard(id: string): Promise<void> {
+  const card = await db.cards.get(id);
+  if (!card || card.deleted !== 1 || card.purged === 1) return;
+  await purgeCards([card]);
+}
+
+/** Permanently delete everything currently in the trash. Returns how many cards that was. */
+export async function emptyTrash(): Promise<number> {
+  return purgeCards(await trashedCards());
+}
+
+/** Permanently delete tombstones older than TRASH_TTL_DAYS; called when the trash is opened. */
+export async function purgeExpiredTrash(now = nowIso()): Promise<number> {
+  const cutoff = new Date(Date.parse(now) - TRASH_TTL_DAYS * 24 * 3600 * 1000).toISOString();
+  return purgeCards((await trashedCards()).filter((c) => c.updatedAt < cutoff));
+}
+
+/** Cards in the trash (deleted, not yet permanently deleted), most recently deleted first. */
+export async function trashedCards(): Promise<Card[]> {
+  const deleted = await db.cards.where('deleted').equals(1).toArray();
+  return deleted.filter((c) => c.purged !== 1).sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+}
+
+/** Assign a card to a group (or clear the group with null). */
+export async function setCardGroup(id: string, groupId: string | null): Promise<void> {
+  if (groupId != null && !UUID_RE.test(groupId)) throw new Error('Invalid group');
+  await checkGroupExists(groupId);
+  await db.transaction('rw', db.cards, async () => {
+    const card = await db.cards.get(id);
+    if (!card || card.deleted) throw new Error('Card not found');
+    if ((card.groupId ?? null) === groupId) return;
+    const next: Card = { ...card, updatedAt: nextUpdatedAt(card.updatedAt), dirty: card.dirty + 1 };
+    if (groupId) next.groupId = groupId;
+    else delete next.groupId;
+    await db.cards.put(next);
   });
   localChanged();
 }

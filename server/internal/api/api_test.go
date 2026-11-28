@@ -360,13 +360,13 @@ func TestRateLimitKeyedOnLastForwardedHop(t *testing.T) {
 
 func TestRedactPath(t *testing.T) {
 	for in, want := range map[string]string{
-		"/card/01900000-0000-7000-8000-0000000000aa":         "/card/:id",
-		"/card/01900000-0000-7000-8000-0000000000aa/edit":    "/card/:id/edit",
-		"/card/01900000-0000-7000-8000-0000000000aa/rescan":  "/card/:id/rescan",
-		"/card/":          "/card/",
-		"/settings":       "/settings",
-		"/api/sync":       "/api/sync",
-		"/":               "/",
+		"/card/01900000-0000-7000-8000-0000000000aa":        "/card/:id",
+		"/card/01900000-0000-7000-8000-0000000000aa/edit":   "/card/:id/edit",
+		"/card/01900000-0000-7000-8000-0000000000aa/rescan": "/card/:id/rescan",
+		"/card/":    "/card/",
+		"/settings": "/settings",
+		"/api/sync": "/api/sync",
+		"/":         "/",
 	} {
 		if got := redactPath(in); got != want {
 			t.Errorf("redactPath(%q) = %q, want %q", in, got, want)
@@ -385,5 +385,124 @@ func TestHSTSOnlyBehindTrustedHTTPSProxy(t *testing.T) {
 	res.Body.Close()
 	if res.Header.Get("Strict-Transport-Security") == "" {
 		t.Error("expected HSTS behind a trusted HTTPS proxy")
+	}
+}
+
+func wireGroup(id, name, updatedAt string) store.Group {
+	return store.Group{ID: id, Name: name, SortOrder: 1,
+		CreatedAt: "2026-01-01T00:00:00.000Z", UpdatedAt: updatedAt}
+}
+
+const groupID = "01900000-0000-7000-8000-000000000010"
+
+func TestSyncGroupsRoundTrip(t *testing.T) {
+	h := newHarness(t, config.Config{})
+	token, _ := h.register("alice")
+
+	res := h.do("POST", "/api/sync", token, syncRequest{GroupChanges: []store.Group{wireGroup(groupID, "Shops", "2026-01-01T10:00:00.000Z")}})
+	if res.status != http.StatusOK {
+		t.Fatalf("sync groups: %d %s", res.status, res.body)
+	}
+	var out syncResponse
+	res.json(&out)
+	if out.Cursor != 1 || len(out.GroupChanges) != 1 || out.GroupChanges[0].Name != "Shops" || len(out.Changes) != 0 {
+		t.Fatalf("sync response: %+v", out)
+	}
+
+	// A caught-up pull sees nothing.
+	res = h.do("POST", "/api/sync", token, syncRequest{Cursor: out.Cursor})
+	res.json(&out)
+	if len(out.GroupChanges) != 0 || len(out.Changes) != 0 {
+		t.Fatalf("caught-up pull: %+v", out)
+	}
+
+	// Invalid groups are rejected like invalid cards.
+	for name, mutate := range map[string]func(*store.Group){
+		"bad id":        func(g *store.Group) { g.ID = "nope" },
+		"empty name":    func(g *store.Group) { g.Name = "" },
+		"padded name":   func(g *store.Group) { g.Name = " Shops" },
+		"bad timestamp": func(g *store.Group) { g.UpdatedAt = "2026-01-01T10:00:00Z" },
+		"bad color":     func(g *store.Group) { g.Color = new("red") },
+	} {
+		g := wireGroup(groupID, "Shops", "2026-01-01T10:00:00.000Z")
+		mutate(&g)
+		if res := h.do("POST", "/api/sync", token, syncRequest{GroupChanges: []store.Group{g}}); res.status != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", name, res.status, res.body)
+		}
+	}
+	// A card may point at a group.
+	c := wireCard(cardID, "Shop", "2026-01-01T10:00:00.000Z")
+	c.GroupID = new(groupID)
+	if res := h.do("POST", "/api/sync", token, syncRequest{Changes: []store.Card{c}}); res.status != http.StatusOK {
+		t.Fatalf("card with group: %d %s", res.status, res.body)
+	}
+	c.GroupID = new("not-a-uuid")
+	if res := h.do("POST", "/api/sync", token, syncRequest{Changes: []store.Card{c}}); res.status != http.StatusBadRequest {
+		t.Fatalf("card with bad groupId: %d %s", res.status, res.body)
+	}
+}
+
+func TestShareGroupEndpoint(t *testing.T) {
+	h := newHarness(t, config.Config{AllowRegistration: true})
+	alice, _ := h.register("alice")
+	bob, _ := h.register("bob")
+
+	c := wireCard(cardID, "Shop", "2026-01-01T10:00:00.000Z")
+	c.GroupID = new(groupID)
+	other := wireCard("01900000-0000-7000-8000-0000000000bb", "Ungrouped", "2026-01-01T10:00:00.000Z")
+	if res := h.do("POST", "/api/sync", alice, syncRequest{
+		Changes:      []store.Card{c, other},
+		GroupChanges: []store.Group{wireGroup(groupID, "Shops", "2026-01-01T10:00:00.000Z")},
+	}); res.status != http.StatusOK {
+		t.Fatalf("seed sync: %d %s", res.status, res.body)
+	}
+
+	// Unauthenticated, unknown user, self-share and unknown group all fail cleanly.
+	if res := h.do("POST", "/api/groups/share", "", shareGroupRequest{GroupID: groupID, Username: "bob"}); res.status != http.StatusUnauthorized {
+		t.Errorf("unauthenticated: %d", res.status)
+	}
+	if res := h.do("POST", "/api/groups/share", alice, shareGroupRequest{GroupID: groupID, Username: "nobody"}); res.status != http.StatusNotFound || res.errorCode() != codeNotFound {
+		t.Errorf("unknown user: %d %s", res.status, res.body)
+	}
+	if res := h.do("POST", "/api/groups/share", alice, shareGroupRequest{GroupID: groupID, Username: "ALICE"}); res.status != http.StatusBadRequest {
+		t.Errorf("self share: %d %s", res.status, res.body)
+	}
+	if res := h.do("POST", "/api/groups/share", alice, shareGroupRequest{GroupID: "01900000-0000-7000-8000-0000000000ff", Username: "bob"}); res.status != http.StatusNotFound {
+		t.Errorf("unknown group: %d %s", res.status, res.body)
+	}
+
+	res := h.do("POST", "/api/groups/share", alice, shareGroupRequest{GroupID: groupID, Username: "bob"})
+	if res.status != http.StatusOK {
+		t.Fatalf("share: %d %s", res.status, res.body)
+	}
+	var sr store.ShareResult
+	res.json(&sr)
+	if !sr.Group || sr.Cards != 1 {
+		t.Fatalf("share result: %+v", sr)
+	}
+
+	// Bob's next sync pulls the group and the grouped card (not the ungrouped one).
+	var out syncResponse
+	h.do("POST", "/api/sync", bob, syncRequest{}).json(&out)
+	if len(out.Changes) != 1 || out.Changes[0].Name != "Shop" || len(out.GroupChanges) != 1 || out.GroupChanges[0].Name != "Shops" {
+		t.Fatalf("bob pull: %+v / %+v", out.Changes, out.GroupChanges)
+	}
+	if out.Changes[0].GroupID == nil || *out.Changes[0].GroupID != groupID {
+		t.Fatalf("copied card lost its group: %+v", out.Changes[0])
+	}
+
+	// The copy belongs to Bob; Alice's export is unchanged and includes her groups (export v2).
+	var export struct {
+		Version int           `json:"version"`
+		Cards   []store.Card  `json:"cards"`
+		Groups  []store.Group `json:"groups"`
+	}
+	h.do("GET", "/api/export", alice, nil).json(&export)
+	if export.Version != 2 || len(export.Cards) != 2 || len(export.Groups) != 1 {
+		t.Fatalf("alice export: %+v", export)
+	}
+	h.do("GET", "/api/export", bob, nil).json(&export)
+	if len(export.Cards) != 1 || export.Cards[0].Name != "Shop" || len(export.Groups) != 1 {
+		t.Fatalf("bob export: %+v", export)
 	}
 }

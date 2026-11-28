@@ -53,12 +53,31 @@ func validateCard(c store.Card) error {
 		return fmt.Errorf("card %s: invalid color", c.ID)
 	case c.Notes != nil && (*c.Notes == "" || utf8.RuneCountInString(*c.Notes) > notesMax):
 		return fmt.Errorf("card %s: invalid notes", c.ID)
+	case c.GroupID != nil && !uuidRE.MatchString(*c.GroupID):
+		return fmt.Errorf("card %s: invalid groupId", c.ID)
 	case math.IsNaN(c.SortOrder) || math.IsInf(c.SortOrder, 0):
 		return fmt.Errorf("card %s: invalid sortOrder", c.ID)
 	case !validTimestamp(c.CreatedAt) || !validTimestamp(c.UpdatedAt):
 		return fmt.Errorf("card %s: invalid timestamps", c.ID)
 	case c.LastUsedAt != nil && !validTimestamp(*c.LastUsedAt):
 		return fmt.Errorf("card %s: invalid lastUsedAt", c.ID)
+	}
+	return nil
+}
+
+// validateGroup mirrors validateCard for a group row (web/src/db/groups.ts validateGroupInput).
+func validateGroup(g store.Group) error {
+	switch {
+	case !uuidRE.MatchString(g.ID):
+		return fmt.Errorf("invalid id")
+	case g.Name == "" || g.Name != strings.TrimSpace(g.Name) || utf8.RuneCountInString(g.Name) > nameMax:
+		return fmt.Errorf("group %s: invalid name", g.ID)
+	case g.Color != nil && !colorRE.MatchString(*g.Color):
+		return fmt.Errorf("group %s: invalid color", g.ID)
+	case math.IsNaN(g.SortOrder) || math.IsInf(g.SortOrder, 0):
+		return fmt.Errorf("group %s: invalid sortOrder", g.ID)
+	case !validTimestamp(g.CreatedAt) || !validTimestamp(g.UpdatedAt):
+		return fmt.Errorf("group %s: invalid timestamps", g.ID)
 	}
 	return nil
 }

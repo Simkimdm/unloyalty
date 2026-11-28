@@ -1,6 +1,6 @@
 import { deleteMeta, getMeta } from '../db/meta';
-import { db, toWire, type Card } from '../db/schema';
-import { parseWireCard } from '../db/wire';
+import { db, toWire, toWireGroup, type Card, type Group } from '../db/schema';
+import { parseWireCard, parseWireGroup } from '../db/wire';
 import { maxIso, nowIso } from '../lib/time';
 import { ApiError, apiFetch, NetworkError, type SyncRequest, type SyncResponse } from './api';
 
@@ -78,7 +78,8 @@ async function runSync(): Promise<void> {
     let resetDone = false;
     for (let round = 0; round < MAX_ROUNDS; round++) {
       const sent = await db.cards.where('dirty').above(0).limit(SYNC_BATCH).toArray();
-      const request: SyncRequest = { cursor: (await getMeta('syncCursor')) ?? 0, changes: sent.map(toWire) };
+      const sentGroups = await db.groups.where('dirty').above(0).limit(SYNC_BATCH).toArray();
+      const request: SyncRequest = { cursor: (await getMeta('syncCursor')) ?? 0, changes: sent.map(toWire), groupChanges: sentGroups.map(toWireGroup) };
       const dbId = await getMeta('dbId');
       if (dbId) request.dbId = dbId;
 
@@ -95,7 +96,7 @@ async function runSync(): Promise<void> {
         throw err;
       }
       if (!(await applyResponse(token, response))) return; // signed out while the request was in flight
-      if (sent.length < SYNC_BATCH) break;
+      if (sent.length < SYNC_BATCH && sentGroups.length < SYNC_BATCH) break;
     }
     setSyncStatus({ state: 'idle', lastSyncAt: await getMeta('lastSyncAt') });
   } catch (err) {
@@ -112,10 +113,13 @@ async function runSync(): Promise<void> {
 }
 
 async function resetCursor(): Promise<void> {
-  await db.transaction('rw', db.cards, db.meta, async () => {
+  await db.transaction('rw', db.cards, db.groups, db.meta, async () => {
     await db.meta.bulkDelete(['syncCursor', 'dbId']);
     await db.cards.toCollection().modify((card) => {
       card.dirty += 1;
+    });
+    await db.groups.toCollection().modify((group) => {
+      group.dirty += 1;
     });
   });
 }
@@ -126,7 +130,7 @@ async function resetCursor(): Promise<void> {
  * (an edit or a checkout view made while the request was in flight). Returns false if the session changed meanwhile.
  */
 async function applyResponse(token: string, response: SyncResponse): Promise<boolean> {
-  return db.transaction('rw', db.cards, db.meta, async () => {
+  return db.transaction('rw', db.cards, db.groups, db.meta, async () => {
     if ((await db.meta.get('token'))?.value !== token) return false;
     for (const raw of response.changes) {
       const incoming = parseWireCard(raw);
@@ -135,18 +139,34 @@ async function applyResponse(token: string, response: SyncResponse): Promise<boo
         continue;
       }
       const local = await db.cards.get(incoming.id);
-      const { deleted, ...fields } = incoming;
+      const { deleted, purged, groupId, ...fields } = incoming;
       const lastUsedAt = maxIso(local?.lastUsedAt, incoming.lastUsedAt);
       let next: Card;
       if (!local || incoming.updatedAt >= local.updatedAt) {
         const usedLater = lastUsedAt !== incoming.lastUsedAt;
-        next = { ...fields, deleted: deleted ? 1 : 0, dirty: usedLater ? Math.max(local?.dirty ?? 0, 1) : 0 };
+        next = { ...fields, deleted: deleted ? 1 : 0, ...(purged ? { purged: 1 as const } : {}), ...(groupId ? { groupId } : {}), dirty: usedLater ? Math.max(local?.dirty ?? 0, 1) : 0 };
       } else {
         next = { ...local, dirty: Math.max(local.dirty, 1) };
       }
       if (lastUsedAt) next.lastUsedAt = lastUsedAt;
       else delete next.lastUsedAt;
       await db.cards.put(next);
+    }
+    for (const raw of response.groupChanges ?? []) {
+      const incoming = parseWireGroup(raw);
+      if (typeof incoming === 'string') {
+        console.warn('sync: ignoring invalid group from server:', incoming);
+        continue;
+      }
+      const local = await db.groups.get(incoming.id);
+      const { deleted, ...fields } = incoming;
+      let next: Group;
+      if (!local || incoming.updatedAt >= local.updatedAt) {
+        next = { ...fields, deleted: deleted ? 1 : 0, dirty: 0 };
+      } else {
+        next = { ...local, dirty: Math.max(local.dirty, 1) };
+      }
+      await db.groups.put(next);
     }
     await db.meta.bulkPut([
       { key: 'syncCursor', value: response.cursor },

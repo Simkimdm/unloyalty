@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { AccountPanel } from '../components/AccountPanel';
 import { TopBar } from '../components/TopBar';
-import { buildExport, exportFilename, importCards, parseExport } from '../db/exportImport';
+import { buildExport, exportFilename, importCards, importGroups, parseExport } from '../db/exportImport';
 import { requestPersistence, saveFile } from '../lib/platform';
 import { checkForUpdate } from '../sw/update';
 
@@ -33,11 +33,17 @@ export function Settings() {
     input.value = '';
     if (!file) return;
     try {
-      const { cards, invalid } = parseExport(await file.text());
+      const { cards, groups, invalid } = parseExport(await file.text());
+      const gs = await importGroups(groups);
       const s = await importCards(cards, invalid);
       const parts = [`${s.added} added`, `${s.updated} updated`, `${s.unchanged} unchanged`];
       if (s.invalid) parts.push(`${s.invalid} skipped as invalid`);
-      setMessage({ text: `Import complete: ${parts.join(', ')}.` });
+      let text = `Import complete: ${parts.join(', ')}.`;
+      if (groups.length > 0) {
+        const groupParts = [`${gs.added} added`, `${gs.updated} updated`, `${gs.unchanged} unchanged`];
+        text = `Import complete: ${parts.join(', ')} cards, ${groupParts.join(', ')} groups.`;
+      }
+      setMessage({ text });
     } catch (err) {
       setMessage({ text: err instanceof Error ? err.message : String(err), error: true });
     }

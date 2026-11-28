@@ -1,8 +1,10 @@
 import type { ComponentChildren } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
 import { NAME_MAX, NOTES_MAX, validateCardInput, type CardInput } from '../db/cards';
+import { activeGroups } from '../db/groups';
 import { FORMATS, MANUAL_FORMATS, type FormatId } from '../formats/formats';
 import { normalizeValue } from '../formats/validate';
+import { useLiveQuery } from '../lib/useLiveQuery';
 import { Barcode } from './Barcode';
 import { ColorPicker } from './ColorPicker';
 
@@ -22,10 +24,12 @@ export function CardForm({ initial, barcodeEditable, submitLabel, onSubmit, barc
   const [format, setFormat] = useState<FormatId>(initial.format);
   const [rawValue, setRawValue] = useState(initial.value);
   const [color, setColor] = useState(initial.color);
+  const [groupId, setGroupId] = useState(initial.groupId ?? '');
   const [notes, setNotes] = useState(initial.notes ?? '');
   const [touched, setTouched] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const groups = useLiveQuery(activeGroups, []);
 
   const normalized = useMemo(() => normalizeValue(format, rawValue), [format, rawValue]);
   // Keep scanned/edited formats that aren't in the manual list selectable.
@@ -38,7 +42,7 @@ export function CardForm({ initial, barcodeEditable, submitLabel, onSubmit, barc
       setError(normalized.error);
       return;
     }
-    const input: CardInput = { name, format, value: normalized.value, ...(color ? { color } : {}), ...(notes.trim() ? { notes } : {}) };
+    const input: CardInput = { name, format, value: normalized.value, groupId: groupId || null, ...(color ? { color } : {}), ...(notes.trim() ? { notes } : {}) };
     const invalid = validateCardInput(input);
     if (invalid) {
       setError(invalid);
@@ -112,6 +116,20 @@ export function CardForm({ initial, barcodeEditable, submitLabel, onSubmit, barc
           required
         />
       </label>
+
+      {groups !== undefined && groups.length > 0 && (
+        <label class="field">
+          <span>Group</span>
+          <select name="group" value={groupId} onChange={(e) => setGroupId(e.currentTarget.value)}>
+            <option value="">No group</option>
+            {groups.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
 
       <div class="field">
         <span>Colour</span>

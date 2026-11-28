@@ -35,10 +35,12 @@ export async function signIn(mode: SignInMode, username: string, password: strin
   await syncNow();
 }
 
-/** Sync one last time, then report how many cards still have changes the server hasn't got. */
+/** Sync one last time, then report how many rows still have changes the server hasn't got. */
 export async function prepareSignOut(): Promise<number> {
   await syncNow();
-  return db.cards.where('dirty').above(0).count();
+  const cards = await db.cards.where('dirty').above(0).count();
+  const groups = await db.groups.where('dirty').above(0).count();
+  return cards + groups;
 }
 
 /** End the session and remove every card from this device (they stay on the server). */
@@ -57,8 +59,9 @@ export async function signOut(): Promise<void> {
 }
 
 async function wipeLocalData(): Promise<void> {
-  await db.transaction('rw', db.cards, db.meta, async () => {
+  await db.transaction('rw', db.cards, db.groups, db.meta, async () => {
     await db.cards.clear();
+    await db.groups.clear();
     await db.meta.bulkDelete(['token', 'user', 'syncCursor', 'dbId', 'lastSyncAt']);
   });
 }

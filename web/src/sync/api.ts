@@ -1,5 +1,5 @@
 import type { AccountUser } from '../db/meta';
-import type { WireCard } from '../db/schema';
+import type { WireCard, WireGroup } from '../db/schema';
 
 /** The server answered with an error (code is the server's stable error code). */
 export class ApiError extends Error {
@@ -56,6 +56,7 @@ export interface SyncRequest {
   dbId?: string;
   cursor: number;
   changes: WireCard[];
+  groupChanges: WireGroup[];
 }
 
 export interface SyncResponse {
@@ -63,4 +64,23 @@ export interface SyncResponse {
   cursor: number;
   /** Untrusted until validated with parseWireCard. */
   changes: unknown[];
+  /** Untrusted until validated with parseWireGroup; absent from servers older than v2. */
+  groupChanges?: unknown[];
+}
+
+export interface ShareGroupRequest {
+  groupId: string;
+  username: string;
+}
+
+export interface ShareGroupResponse {
+  /** Whether the group row itself was written (false when the recipient already has a newer one). */
+  group: boolean;
+  /** How many active cards were copied. */
+  cards: number;
+}
+
+/** Copy one of the signed-in user's groups (with its cards) into another account. */
+export function shareGroupWithUser(req: ShareGroupRequest, token: string): Promise<ShareGroupResponse> {
+  return apiFetch<ShareGroupResponse>('/groups/share', { method: 'POST', token, body: req });
 }
