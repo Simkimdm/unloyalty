@@ -47,6 +47,8 @@ test('sharing a group copies the group and its cards into another account', asyn
   await page.goto('/groups');
   await page.getByLabel('Name').fill('Shops');
   await page.getByRole('button', { name: 'Add group' }).click();
+  // Wait until the group is actually committed to IndexedDB before navigating away.
+  await expect(page.locator('.rows')).toContainText('Shops');
   await addManualCard(page, { name: 'Corner Shop', value: '5901234123457', format: 'ean13' });
   await page.getByRole('link', { name: 'Edit card' }).click();
   await page.getByLabel('Group').selectOption({ label: 'Shops' });
@@ -61,7 +63,7 @@ test('sharing a group copies the group and its cards into another account', asyn
   await page.goto('/groups');
   await page.getByRole('button', { name: 'Share…' }).click();
   await page.getByLabel('Username to share with').fill(otherAccount.username);
-  await page.getByRole('button', { name: 'Share' }).click();
+  await page.getByRole('button', { name: 'Share', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('1 card copied to their wallet');
 
   // The other account gets the group and only the grouped card.
@@ -80,8 +82,9 @@ test('sharing with an unknown user shows the server error', async ({ page, accou
   await page.goto('/groups');
   await page.getByLabel('Name').fill('Shops');
   await page.getByRole('button', { name: 'Add group' }).click();
+  await expect(page.locator('.rows')).toContainText('Shops');
   await page.getByRole('button', { name: 'Share…' }).click();
   await page.getByLabel('Username to share with').fill('no-such-user');
-  await page.getByRole('button', { name: 'Share' }).click();
+  await page.getByRole('button', { name: 'Share', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('No such group or user');
 });
