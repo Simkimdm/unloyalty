@@ -521,3 +521,38 @@ func TestShareGroupEndpoint(t *testing.T) {
 		t.Fatalf("alice groups after bob's attempt: %+v", export.Groups)
 	}
 }
+
+func TestShareGroupRateLimitedPerAccountAndIP(t *testing.T) {
+	h := newHarness(t, config.Config{AllowRegistration: true})
+	alice, _ := h.register("alice")
+	bob, _ := h.register("bob")
+	if res := h.do("POST", "/api/sync", alice, syncRequest{GroupChanges: []store.Group{wireGroup(groupID, "Shops", "2026-01-01T10:00:00.000Z")}}); res.status != http.StatusOK {
+		t.Fatalf("seed: %d %s", res.status, res.body)
+	}
+	share := func(token, username string) response {
+		return h.do("POST", "/api/groups/share", token, shareGroupRequest{GroupID: groupID, Username: username})
+	}
+	// The burst is allowed, whether the shares succeed or fail (the limit also blunts username probing).
+	for i := 0; i < shareBurst; i++ {
+		if res := share(alice, "bob"); res.status != http.StatusOK {
+			t.Fatalf("share %d within burst: %d %s", i+1, res.status, res.body)
+		}
+	}
+	res := share(alice, "bob")
+	if res.status != http.StatusTooManyRequests || res.errorCode() != codeRateLimited || res.header.Get("Retry-After") == "" {
+		t.Fatalf("share past the burst: %d %s", res.status, res.body)
+	}
+	// The per-account bucket is exhausted, so even probing unknown users is throttled now.
+	if res := share(alice, "nobody"); res.status != http.StatusTooManyRequests {
+		t.Fatalf("probing past the burst: %d %s", res.status, res.body)
+	}
+	// The login limiter is unaffected by share traffic.
+	if res := h.do("POST", "/api/auth/login", "", credentials{Username: "alice", Password: "correct horse"}); res.status != http.StatusOK {
+		t.Fatalf("login after shares: %d %s", res.status, res.body)
+	}
+	// The per-IP bucket is shared and now empty too, so another account from the same address
+	// is throttled as well (fail closed behind a shared NAT).
+	if res := share(bob, "alice"); res.status != http.StatusTooManyRequests {
+		t.Fatalf("same IP, other account: %d %s", res.status, res.body)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Group is the wire format shared with the client (WireGroup in web/src/db/schema.ts): a named folder for cards.
@@ -62,12 +63,15 @@ independent copy that syncs to their devices like their own data (and can diverg
   - The copy is scoped by (user_id, id), so the grantee keeps the same ids under their own account.
   - Rows are written with the same last-write-wins rule as sync on updatedAt: an edit the grantee made
     after an earlier share is not clobbered by re-sharing.
+  - updatedAt is clamped to now before it's compared or stored: the owner's client picks the timestamp,
+    and without a clamp a far-future value would permanently outrank the grantee's own later edits.
+    (TimeFormat is fixed-width UTC, so string order is time order.)
   - Every written row takes the next global revision, so the grantee's devices pull the copy on their next sync.
   - Tombstones are copied too, so a card the owner deleted disappears from an earlier share as well.
 
 ErrNotFound means the group (or the target user) doesn't exist; ErrSelfShare means owner == grantee.
 */
-func (s *Store) ShareGroup(ctx context.Context, ownerID, groupID, granteeName string) (ShareResult, error) {
+func (s *Store) ShareGroup(ctx context.Context, ownerID, groupID, granteeName string, now time.Time) (ShareResult, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ShareResult{}, err
@@ -94,6 +98,10 @@ func (s *Store) ShareGroup(ctx context.Context, ownerID, groupID, granteeName st
 	}
 	if err != nil {
 		return ShareResult{}, err
+	}
+	nowStr := FormatTime(now)
+	if group.UpdatedAt > nowStr {
+		group.UpdatedAt = nowStr
 	}
 
 	var revText string
@@ -146,6 +154,9 @@ func (s *Store) ShareGroup(ctx context.Context, ownerID, groupID, granteeName st
 	rows.Close()
 
 	for _, c := range cards {
+		if c.UpdatedAt > nowStr {
+			c.UpdatedAt = nowStr
+		}
 		stored, _, err := scanCard(tx.QueryRowContext(ctx, `SELECT `+cardColumns+` FROM cards WHERE user_id = ? AND id = ?`, grantee.ID, c.ID))
 		exists := err == nil
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {

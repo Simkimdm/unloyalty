@@ -52,7 +52,12 @@ type sessionResponse struct {
 
 // rateLimited applies the login/registration limiter, answering 429 when exhausted.
 func (s *Server) rateLimited(w http.ResponseWriter, r *http.Request) bool {
-	ok, wait := s.limiter.Allow(s.clientIP(r), s.now())
+	return s.limited(w, r, s.limiter, s.clientIP(r))
+}
+
+// limited takes a token from l for key, answering 429 with Retry-After when the bucket is empty.
+func (s *Server) limited(w http.ResponseWriter, r *http.Request, l *auth.RateLimiter, key string) bool {
+	ok, wait := l.Allow(key, s.now())
 	if ok {
 		return false
 	}
@@ -198,6 +203,12 @@ type shareGroupRequest struct {
 
 // handleShareGroup copies one of the caller's groups (with all its cards) into another account.
 func (s *Server) handleShareGroup(w http.ResponseWriter, r *http.Request) {
+	user := userFrom(r.Context())
+	// A share lands unasked in the recipient's wallet, so it's the one endpoint with its own
+	// limit: per account and per client IP. That also blunts username probing via the 404.
+	if s.limited(w, r, s.shareLimiter, "account:"+user.ID) || s.limited(w, r, s.shareLimiter, "ip:"+s.clientIP(r)) {
+		return
+	}
 	var req shareGroupRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -210,7 +221,7 @@ func (s *Server) handleShareGroup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, codeBadRequest, "Invalid username")
 		return
 	}
-	res, err := s.store.ShareGroup(r.Context(), userFrom(r.Context()).ID, req.GroupID, req.Username)
+	res, err := s.store.ShareGroup(r.Context(), user.ID, req.GroupID, req.Username, s.now())
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, codeNotFound, "No such group or user")
@@ -223,7 +234,7 @@ func (s *Server) handleShareGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// No group/card ids in the log, same redaction rule as redactPath for /card/... URLs.
-	s.log.Info("group shared", "user", userFrom(r.Context()).ID, "cards", res.Cards)
+	s.log.Info("group shared", "user", user.ID, "cards", res.Cards)
 	writeJSON(w, http.StatusOK, res)
 }
 

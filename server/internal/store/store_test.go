@@ -248,7 +248,7 @@ func TestShareGroupCopiesGroupAndCardsToAnotherUser(t *testing.T) {
 	r1 := sync(t, s, alice.ID, 0, c1, c2, other)
 	syncGroups(t, s, alice.ID, r1.Cursor, group(groupID, "Shops", "2026-01-01T10:00:00.000Z"))
 
-	res, err := s.ShareGroup(ctx, alice.ID, groupID, "BOB")
+	res, err := s.ShareGroup(ctx, alice.ID, groupID, "BOB", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestShareGroupCopiesGroupAndCardsToAnotherUser(t *testing.T) {
 	bobEdit := card(idA, "Bob renamed", "2999-01-01T00:00:00.000Z")
 	bobEdit.GroupID = new(groupID)
 	sync(t, s, bob.ID, pull.Cursor, bobEdit)
-	if _, err := s.ShareGroup(ctx, alice.ID, groupID, "bob"); err != nil {
+	if _, err := s.ShareGroup(ctx, alice.ID, groupID, "bob", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	got := byID(sync(t, s, bob.ID, 0).Changes)
@@ -303,21 +303,60 @@ func TestShareGroupErrors(t *testing.T) {
 	r1 := syncGroups(t, s, alice.ID, 0, group(groupID, "Shops", "2026-01-01T10:00:00.000Z"))
 	_ = r1
 
-	if _, err := s.ShareGroup(ctx, alice.ID, groupID, "nobody"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.ShareGroup(ctx, alice.ID, groupID, "nobody", time.Now()); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown user: %v", err)
 	}
-	if _, err := s.ShareGroup(ctx, alice.ID, "01900000-0000-7000-8000-0000000000ff", "bob"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.ShareGroup(ctx, alice.ID, "01900000-0000-7000-8000-0000000000ff", "bob", time.Now()); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown group: %v", err)
 	}
-	if _, err := s.ShareGroup(ctx, alice.ID, groupID, "alice"); !errors.Is(err, ErrSelfShare) {
+	if _, err := s.ShareGroup(ctx, alice.ID, groupID, "alice", time.Now()); !errors.Is(err, ErrSelfShare) {
 		t.Fatalf("self share: %v", err)
 	}
 	// A deleted group can't be shared.
 	del := group(groupID, "Shops", "2026-01-02T00:00:00.000Z")
 	del.Deleted = true
 	syncGroups(t, s, alice.ID, 1, del)
-	if _, err := s.ShareGroup(ctx, alice.ID, groupID, "bob"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.ShareGroup(ctx, alice.ID, groupID, "bob", time.Now()); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("deleted group: %v", err)
+	}
+}
+
+func TestShareGroupClampsFutureUpdatedAt(t *testing.T) {
+	s, _ := openTemp(t)
+	alice := mustUser(t, s, "alice")
+	bob := mustUser(t, s, "bob")
+
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	future := "2999-01-01T00:00:00.000Z"
+	c := card(idA, "Shop", future)
+	c.GroupID = new(groupID)
+	r1 := sync(t, s, alice.ID, 0, c)
+	syncGroups(t, s, alice.ID, r1.Cursor, group(groupID, "Shops", future))
+
+	// The owner's client-supplied far-future timestamps must not land in Bob's wallet.
+	if _, err := s.ShareGroup(ctx, alice.ID, groupID, "bob", now); err != nil {
+		t.Fatal(err)
+	}
+	pull := sync(t, s, bob.ID, 0)
+	want := FormatTime(now)
+	if len(pull.GroupChanges) != 1 || pull.GroupChanges[0].UpdatedAt != want {
+		t.Fatalf("shared group updatedAt not clamped to now: %+v, want %q", pull.GroupChanges, want)
+	}
+	if got := byID(pull.Changes)[idA]; got.UpdatedAt != want {
+		t.Fatalf("shared card updatedAt not clamped to now: %q, want %q", got.UpdatedAt, want)
+	}
+
+	// Bob edits after the share; a re-share at the same server time carries only the clamped
+	// timestamp, so his newer edit survives instead of being outranked forever.
+	bobEdit := card(idA, "Bob renamed", "2026-06-01T12:30:00.000Z")
+	bobEdit.GroupID = new(groupID)
+	sync(t, s, bob.ID, pull.Cursor, bobEdit)
+	if _, err := s.ShareGroup(ctx, alice.ID, groupID, "bob", now); err != nil {
+		t.Fatal(err)
+	}
+	got := byID(sync(t, s, bob.ID, 0).Changes)
+	if got[idA].Name != "Bob renamed" {
+		t.Fatalf("re-share clobbered bob's newer edit despite clamping: %+v", got[idA])
 	}
 }
 
