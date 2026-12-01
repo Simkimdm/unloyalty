@@ -155,7 +155,7 @@ Keep it simple: **per-card last-write-wins on `updatedAt`**, with a server revis
 - Clock skew is acceptable for a single-user wallet; document it.
 
 Other endpoints:
-- `POST /api/auth/register` (only if `ALLOW_REGISTRATION=true` or no users exist yet — first user bootstrap)
+- `POST /api/auth/register` (only if `ALLOW_REGISTRATION=true` or no users exist yet — first user bootstrap; on an empty database the first request wins, so create the first account with `create-user` right after deploying, before the server is reachable from anywhere else)
 - `POST /api/auth/login` → `{ token }`
 - `POST /api/auth/logout`
 - `GET /api/me`
@@ -182,7 +182,7 @@ Phone away from home and off the tailnet: the installed PWA still opens from cac
   - `DATA_DIR` (default `/data`)
   - `ALLOW_REGISTRATION` (default `false`; first user can always register)
   - `SESSION_TTL` (default `90d`, sliding)
-  - `TRUST_PROXY_HEADERS` (default `false`, for client IP in rate limiting)
+  - `TRUST_PROXY_HEADERS` (default `false`, for client IP in rate limiting; only enable when exactly one trusted proxy sits in front **and** is guaranteed to append to `X-Forwarded-For` — otherwise the login rate limit can be bypassed with a spoofed IP)
 - Provide `docker-compose.yml` example with a Traefik-labels variant and a Tailscale-sidecar variant.
 - Healthcheck: `/api/health` (distroless has no shell; implement a `healthcheck` subcommand in the binary for Docker `HEALTHCHECK`).
 - Backup: document that copying `wallet.db` (or `sqlite3 .backup`) is the backup; optionally add `GET /api/export` for a user's JSON.

@@ -92,7 +92,7 @@ For Caddy: `wallet.example.com { reverse_proxy unloyalty:8080 }`, with `TRUST_PR
 ## Accounts
 
 - **The first account can always register,** from the app (Settings → Account & sync → Create account) or with `create-user`. After that, registration is closed unless `ALLOW_REGISTRATION=true`.
-- **Create the first account with `create-user` before exposing a server publicly.** Otherwise whoever reaches it first gets the first account.
+- **On a fresh instance the first request against the empty database wins.** Whoever calls `POST /api/auth/register` first gets the first account, so on a newly deployed server there is a small race: run `create-user` immediately after starting the container, before it is reachable from anywhere else.
 - **Adding accounts later:** `wallet create-user <name>` prompts for the password, or reads `WALLET_PASSWORD`. It works while the server is running.
 - **Separate wallets:** each account's cards are private to that account. To hand cards over, use **Groups** in the wallet: share a group with another username and a copy of the group with all its cards lands in their wallet and syncs to their devices. Share again any time to update their copy — edits they made after receiving it win over yours.
 
@@ -112,7 +112,7 @@ For Caddy: `wallet.example.com { reverse_proxy unloyalty:8080 }`, with `TRUST_PR
 | `DATA_DIR` | `/data` | holds `wallet.db` (SQLite) |
 | `ALLOW_REGISTRATION` | `false` | let anyone with the URL create an account (the first account is always allowed) |
 | `SESSION_TTL` | `90d` | sign-ins expire after this long unused (`90d`, `36h`, `1d12h`) |
-| `TRUST_PROXY_HEADERS` | `false` | trust `X-Forwarded-*` from exactly one proxy in front of the container: the client IP for login rate limiting is the **last** `X-Forwarded-For` hop (earlier hops are client-supplied), and `X-Forwarded-Proto: https` enables HSTS. Only enable when the port isn't reachable except through your proxy. |
+| `TRUST_PROXY_HEADERS` | `false` | trust `X-Forwarded-*` from exactly one proxy in front of the container: the client IP for login rate limiting is the **last** `X-Forwarded-For` hop (earlier hops are client-supplied), and `X-Forwarded-Proto: https` enables HSTS. Enable only when **both** hold: the port isn't reachable except through your proxy, **and** that proxy is guaranteed to append to `X-Forwarded-For`. If the proxy forwards the header unchanged, clients can spoof their IP and walk past the login rate limit. |
 
 ## Backup and moving
 

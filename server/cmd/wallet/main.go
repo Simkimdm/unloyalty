@@ -105,6 +105,9 @@ func serve(cfg config.Config) error {
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
 	log.Info("listening", "addr", srv.Addr, "version", version, "data", cfg.DataDir, "registration", cfg.AllowRegistration)
+	if cfg.TrustProxyHeaders {
+		log.Warn("TRUST_PROXY_HEADERS=true: rate-limit client IPs come from X-Forwarded-For; only safe when exactly one trusted proxy appends to it")
+	}
 
 	select {
 	case err := <-errc:
