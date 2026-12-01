@@ -31,8 +31,10 @@ A self-hosted, offline-first wallet for loyalty cards, library cards, gym tags a
 - **Adding cards:** scan live with the camera (torch toggle where supported), scan from a photo or screenshot, or type the number. Check digits are filled in or verified. If camera access is denied, photo and manual entry are right there. A card's barcode can be re-scanned from its edit screen.
 - **At the checkout:** pure white screen, quiet zones built in, a rotate toggle for long 1D barcodes, and the screen stays on while the card is open (Wake Lock, where supported).
 - **Wallet:** search, colours, your own order (drag the handle or use the arrows), or "Recently used" first. The sort choice is per device.
+- **Groups:** organise cards into named, coloured groups. Pick a group when adding or editing a card, manage groups under **Groups** in the wallet, and filter the wallet by group. Groups sync to your other devices like cards do.
+- **Trash:** deleting a card moves it to the trash first (on every device, via sync). Restore it there, or delete it forever; cards are permanently deleted after 30 days.
 - **Storage:** everything is kept on the device in IndexedDB. The app asks the browser to keep that storage persistent. In Safari on iOS it shows a one-time hint on how to add the app to the Home Screen.
-- **Backup:** export to JSON and import (merged by card ID; newer edits win).
+- **Backup:** export to JSON and import (merged by card ID; newer edits win). Exports include your groups (format version 2; version 1 files still import).
 - **Privacy:** no requests to any host other than the app's own origin. No CDNs, analytics or web fonts. The server never logs card data.
 
 ## Quick start
@@ -92,7 +94,7 @@ For Caddy: `wallet.example.com { reverse_proxy unloyalty:8080 }`, with `TRUST_PR
 - **The first account can always register,** from the app (Settings → Account & sync → Create account) or with `create-user`. After that, registration is closed unless `ALLOW_REGISTRATION=true`.
 - **Create the first account with `create-user` before exposing a server publicly.** Otherwise whoever reaches it first gets the first account.
 - **Adding accounts later:** `wallet create-user <name>` prompts for the password, or reads `WALLET_PASSWORD`. It works while the server is running.
-- **Separate wallets:** each account's cards are private to that account. Sharing cards between accounts isn't supported.
+- **Separate wallets:** each account's cards are private to that account. To hand cards over, use **Groups** in the wallet: share a group with another username and a copy of the group with all its cards lands in their wallet and syncs to their devices. Share again any time to update their copy — edits they made after receiving it win over yours.
 
 ## Sync
 

@@ -68,6 +68,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/logout", s.requireUser(s.handleLogout))
 	mux.HandleFunc("GET /api/me", s.requireUser(s.handleMe))
 	mux.HandleFunc("POST /api/sync", s.requireUser(s.handleSync))
+	mux.HandleFunc("POST /api/groups/share", s.requireUser(s.handleShareGroup))
 	mux.HandleFunc("GET /api/export", s.requireUser(s.handleExport))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, codeNotFound, "No such API endpoint")

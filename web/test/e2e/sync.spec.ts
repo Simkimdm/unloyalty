@@ -32,14 +32,19 @@ test('cards sync between devices: add, newer edit wins, delete propagates', asyn
   await expect(phone.getByRole('link', { name: 'Shop (tablet)' })).toBeVisible();
   await expect(syncBadge(phone)).toHaveText('Synced');
 
-  // Delete on the tablet; the phone drops the card next time the app opens.
+  // Delete on the tablet (lands in the trash); the phone drops the card next time the app opens.
   await tablet.getByRole('link', { name: 'Shop (tablet)' }).click();
   await tablet.getByRole('link', { name: 'Edit card' }).click();
   tablet.once('dialog', (d) => void d.accept());
-  await tablet.getByRole('button', { name: 'Delete card' }).click();
+  await tablet.getByRole('button', { name: 'Move to trash' }).click();
   await expect(syncBadge(tablet)).toHaveText('Synced');
+  await tablet.goto('/trash');
+  await expect(tablet.getByText('Shop (tablet)')).toBeVisible();
   await phone.reload();
   await expect(phone.getByText('No cards yet.')).toBeVisible();
+  // …and the phone's trash got the tombstone too.
+  await phone.goto('/trash');
+  await expect(phone.getByText('Shop (tablet)')).toBeVisible();
 });
 
 test('a card added offline syncs when the connection returns', async ({ page, context, newDevice, account }) => {

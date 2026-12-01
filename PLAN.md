@@ -86,19 +86,26 @@ Gotchas found while pinning this: bwip-js PNG/SVG must have an opaque white back
 
 ## 4. Data model
 
-### Client (Dexie, db name `unloyalty`, version 1)
+### Client (Dexie, db name `unloyalty`, version 2)
 ```ts
-cards: 'id, dirty, deleted, sortOrder, lastUsedAt'
-meta:  'key'   // syncCursor, dbId, token, user, prefs (sort mode), persistResult
+cards:  'id, dirty, deleted, sortOrder, lastUsedAt, groupId'
+groups: 'id, dirty, deleted, sortOrder'
+meta:   'key'   // syncCursor, dbId, token, user, prefs (sort mode), persistResult
 interface Card {
   id: string; name: string; format: FormatId; value: string;
-  color?: string; notes?: string; sortOrder: number;
+  color?: string; notes?: string; groupId?: string;   // absent = ungrouped
+  sortOrder: number;
   createdAt: string; updatedAt: string; lastUsedAt?: string;
   deleted: 0 | 1;
+  purged?: 0 | 1;  // tombstones only: emptied from the trash for good (row stays so others don't resurrect it)
   dirty: number;   // 0 = clean; incremented on every local change
 }
+interface Group {
+  id: string; name: string; color?: string; sortOrder: number;
+  createdAt: string; updatedAt: string; deleted: 0 | 1; dirty: number;
+}
 ```
-Wire format (`SyncCard`) = Card minus `dirty`, `deleted` as boolean.
+Wire format (`WireCard`/`WireGroup`) = the row minus `dirty`, `deleted` as boolean; cards also carry `groupId` and `purged`.
 
 ### Server (`0001_init.sql`)
 ```sql
@@ -115,11 +122,12 @@ CREATE TABLE cards(
   PRIMARY KEY(user_id, id));
 CREATE INDEX cards_user_rev ON cards(user_id, server_rev);
 ```
+Migration `0002_groups_trash.sql` adds `cards.group_id`, `cards.purged` and the `groups` table (same shape minus format/value/last_used, PK `(user_id, id)`, `groups_user_rev` index), so groups ride the same global `rev` cursor and LWW rules as cards.
 Pragmas on open: `journal_mode=WAL`, `busy_timeout=5000`, `foreign_keys=ON`, `synchronous=NORMAL`. Single writer connection (`SetMaxOpenConns(1)`) — trivially correct and plenty for this load. Migrations: `schema_migrations(version)` table, apply embedded `NNNN_*.sql` in order, each in a tx.
 
 ## 5. Sync protocol (final)
 
-`POST /api/sync` — `{ dbId?: string, cursor: number, changes: SyncCard[] }` → `{ dbId, cursor, changes: SyncCard[] }`
+`POST /api/sync` — `{ dbId?: string, cursor: number, changes: SyncCard[], groupChanges: SyncGroup[] }` → `{ dbId, cursor, changes: SyncCard[], groupChanges: SyncGroup[] }` (groups ride the same transaction, `rev` counter and LWW rules as cards; `groupChanges` may be omitted by old clients)
 
 Server, inside `BEGIN IMMEDIATE`:
 1. If request `dbId` present and ≠ server's, or `cursor > rev`, respond `409 {code:"cursor_reset"}`.
@@ -153,8 +161,9 @@ Errors: `{ "error": { "code": "<stable>", "message": "<human>" } }`. Codes: `bad
 | `POST /api/auth/login` | – | `{token, user}`; rate-limited; constant-ish time on unknown user (compare against dummy hash) |
 | `POST /api/auth/logout` | ✓ | deletes session |
 | `GET /api/me` | ✓ | `{user:{id, username}, registrationOpen}` |
-| `POST /api/sync` | ✓ | §5 |
-| `GET /api/export` | ✓ | user's non-deleted cards in the export JSON format (§7.5) |
+| `POST /api/sync` | ✓ | §5 (cards + groups in one transaction) |
+| `POST /api/groups/share` | ✓ | `{groupId, username}`: copies the caller's group and all its cards into the other account (same ids under their `user_id`, LWW on `updatedAt` so the recipient's newer edits win on re-share), bumping `rev` so their devices pull it; 404 `not_found` for unknown group/user, 400 for self-share; returns `{group, cards}` |
+| `GET /api/export` | ✓ | user's non-deleted cards **and groups**, export format version 2 (§7.5) |
 | `GET /api/config` | – | `{registrationOpen, version}` so Settings can show/hide "Create account" pre-login |
 
 Middleware order: recover → security headers → body cap (1 MB, `http.MaxBytesReader`) → auth (per-route). No request logging of bodies; log method, path (card IDs redacted), status, duration only.
@@ -276,6 +285,9 @@ README: what it is; quick start (Tailscale recommended, Traefik/Caddy alternativ
 
 **M4 — Sync client.** ✅ `sync/api.ts` (typed errors: `ApiError` / `NetworkError`), `sync/client.ts` (engine + status store), `sync/triggers.ts`, `sync/session.ts`, `db/events.ts`, `SyncBadge`, Settings `AccountPanel`.
   *Verified:* 11 sync-engine unit tests (push/clear, pull incl. tombstones, lost edit takes server copy, mid-flight edit stays dirty, lastUsed max incl. mid-flight checkout, cursor reset re-sends all, 401 keeps cards, offline keeps changes, batching 520 → 500 + 20, sign-out mid-flight discards response, single-flight); 5 Playwright sync specs, stable over 4× repeat; full e2e suite (17) green against the Go binary.
+
+**M6 — Trash, groups, sharing.** ✅ Dexie v2 (`groups` table, `cards.groupId`, `cards.purged`) + server migration `0002_groups_trash.sql`; trash route `/trash` (restore / delete forever / empty trash, auto-purge after 30 days on open, `purged` tombstones sync so purges propagate); groups route `/groups` (create/rename/delete — deleting ungroups the cards — and share); wallet group filter chips + trash icon; group select in the card form; `groupChanges` in the sync payload both ways; `POST /api/groups/share`; export/import v2 with groups (v1 files still import); sign-out wipes groups too.
+  *Verified:* 98 unit tests (trash lifecycle, group lifecycle incl. ungroup-on-delete, export/import v2 + v1 compat, group sync push/pull/LWW); Go store+API tests (group LWW, share copies group+cards to the grantee scoped to their account, re-share doesn't clobber newer recipient edits, deleted group/self/unknown errors, export v2); Playwright: crud delete→trash→restore, sync delete→trash on both devices, new `groups.spec.ts` (create/assign/filter/sync to second device, share to a second account incl. barcode at checkout, unknown-user error).
 
 **M5 — Polish.** ✅ Wallet sort toggle ("My order" / "Recently used", per-device `sortMode` meta), reorder mode (pointer-drag handle with `touch-action: none` + accessible ▲/▼ buttons; `moveCard` midpoint ordering, one card dirty per move, renumbering when the gap < 1e-9), iOS-in-Safari "Add to Home Screen" hint (dismissible, `a2hsDismissed` meta), installability spec, README device checklist.
   *Fixed along the way:* the sync chip and account panel briefly showed "Synced" before the pending count loaded; they now render nothing until it has (caught by the two-device spec).

@@ -140,15 +140,17 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 type syncRequest struct {
-	DBID    string       `json:"dbId,omitempty"`
-	Cursor  int64        `json:"cursor"`
-	Changes []store.Card `json:"changes"`
+	DBID         string        `json:"dbId,omitempty"`
+	Cursor       int64         `json:"cursor"`
+	Changes      []store.Card  `json:"changes"`
+	GroupChanges []store.Group `json:"groupChanges"`
 }
 
 type syncResponse struct {
-	DBID    string       `json:"dbId"`
-	Cursor  int64        `json:"cursor"`
-	Changes []store.Card `json:"changes"`
+	DBID         string        `json:"dbId"`
+	Cursor       int64         `json:"cursor"`
+	Changes      []store.Card  `json:"changes"`
+	GroupChanges []store.Group `json:"groupChanges"`
 }
 
 func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
@@ -156,7 +158,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if req.Cursor < 0 || len(req.Changes) > maxSyncChanges {
+	if req.Cursor < 0 || len(req.Changes) > maxSyncChanges || len(req.GroupChanges) > maxSyncChanges {
 		writeError(w, http.StatusBadRequest, codeBadRequest, fmt.Sprintf("cursor must be ≥ 0 and at most %d changes per request", maxSyncChanges))
 		return
 	}
@@ -166,12 +168,18 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	for _, g := range req.GroupChanges {
+		if err := validateGroup(g); err != nil {
+			writeError(w, http.StatusBadRequest, codeBadRequest, err.Error())
+			return
+		}
+	}
 	// A different database (restored backup, fresh volume) can't honour a cursor from the old one.
 	if req.DBID != "" && req.DBID != s.store.DBID() {
 		writeError(w, http.StatusConflict, codeCursorReset, "Server database changed; sync again from cursor 0")
 		return
 	}
-	res, err := s.store.Sync(r.Context(), userFrom(r.Context()).ID, req.Cursor, req.Changes)
+	res, err := s.store.Sync(r.Context(), userFrom(r.Context()).ID, req.Cursor, req.Changes, req.GroupChanges)
 	if errors.Is(err, store.ErrCursorAhead) {
 		writeError(w, http.StatusConflict, codeCursorReset, "Server is behind this device; sync again from cursor 0")
 		return
@@ -180,17 +188,59 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, syncResponse{DBID: s.store.DBID(), Cursor: res.Cursor, Changes: res.Changes})
+	writeJSON(w, http.StatusOK, syncResponse{DBID: s.store.DBID(), Cursor: res.Cursor, Changes: res.Changes, GroupChanges: res.GroupChanges})
+}
+
+type shareGroupRequest struct {
+	GroupID  string `json:"groupId"`
+	Username string `json:"username"`
+}
+
+// handleShareGroup copies one of the caller's groups (with all its cards) into another account.
+func (s *Server) handleShareGroup(w http.ResponseWriter, r *http.Request) {
+	var req shareGroupRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if !uuidRE.MatchString(req.GroupID) {
+		writeError(w, http.StatusBadRequest, codeBadRequest, "Invalid group id")
+		return
+	}
+	if !usernameRE.MatchString(strings.ToLower(strings.TrimSpace(req.Username))) {
+		writeError(w, http.StatusBadRequest, codeBadRequest, "Invalid username")
+		return
+	}
+	res, err := s.store.ShareGroup(r.Context(), userFrom(r.Context()).ID, req.GroupID, req.Username)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, codeNotFound, "No such group or user")
+		return
+	case errors.Is(err, store.ErrSelfShare):
+		writeError(w, http.StatusBadRequest, codeBadRequest, "You can’t share a group with your own account")
+		return
+	case err != nil:
+		s.internalError(w, r, err)
+		return
+	}
+	// No group/card ids in the log, same redaction rule as redactPath for /card/... URLs.
+	s.log.Info("group shared", "user", userFrom(r.Context()).ID, "cards", res.Cards)
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
-	cards, err := s.store.ActiveCards(r.Context(), userFrom(r.Context()).ID)
+	userID := userFrom(r.Context()).ID
+	cards, err := s.store.ActiveCards(r.Context(), userID)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	groups, err := s.store.ActiveGroups(r.Context(), userID)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Disposition", `attachment; filename="unloyalty-export.json"`)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"app": "unloyalty", "version": 1, "exportedAt": store.FormatTime(s.now()), "cards": cards,
+		"app": "unloyalty", "version": 2, "exportedAt": store.FormatTime(s.now()), "cards": cards, "groups": groups,
 	})
 }

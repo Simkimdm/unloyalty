@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addCard, markUsed, updateCard } from '../../src/db/cards';
+import { addGroup, updateGroup } from '../../src/db/groups';
 import { getMeta, setMeta } from '../../src/db/meta';
-import { db, toWire, type WireCard } from '../../src/db/schema';
+import { db, toWire, toWireGroup, type WireCard } from '../../src/db/schema';
 import type { SyncRequest } from '../../src/sync/api';
 import { getSyncStatus, SYNC_BATCH, syncNow } from '../../src/sync/client';
 
@@ -11,7 +12,7 @@ let requests: SyncRequest[];
 let handler: Handler;
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-const ok = (cursor: number, changes: unknown[], dbId = 'db-1') => json(200, { dbId, cursor, changes });
+const ok = (cursor: number, changes: unknown[], dbId = 'db-1', groupChanges: unknown[] = []) => json(200, { dbId, cursor, changes, groupChanges });
 
 /** A server that accepts everything and echoes it back (what the real one does when no one else wrote). */
 const acceptAll: Handler = (req) => ok(req.cursor + req.changes.length, req.changes);
@@ -56,13 +57,13 @@ describe('syncNow', () => {
   it('pushes dirty cards, marks them clean and remembers the cursor and database', async () => {
     const card = await addCard(shop);
     await syncNow();
-    expect(requests).toEqual([{ cursor: 0, changes: [toWire(card)] }]);
+    expect(requests).toEqual([{ cursor: 0, changes: [toWire(card)], groupChanges: [] }]);
     expect((await db.cards.get(card.id))!.dirty).toBe(0);
     expect(await getMeta('syncCursor')).toBe(1);
     expect(getSyncStatus().state).toBe('idle');
 
     await syncNow();
-    expect(requests[1]).toEqual({ cursor: 1, dbId: 'db-1', changes: [] });
+    expect(requests[1]).toEqual({ cursor: 1, dbId: 'db-1', changes: [], groupChanges: [] });
   });
 
   it('applies cards and tombstones pulled from the server', async () => {
@@ -120,8 +121,8 @@ describe('syncNow', () => {
     handler = (req) => (req.dbId ? json(409, { error: { code: 'cursor_reset', message: 'reset' } }) : ok(1, req.changes, 'db-2'));
     await syncNow();
     expect(requests.slice(1)).toEqual([
-      { cursor: 1, dbId: 'db-1', changes: [] },
-      { cursor: 0, changes: [toWire({ ...card, dirty: 0 })] },
+      { cursor: 1, dbId: 'db-1', changes: [], groupChanges: [] },
+      { cursor: 0, changes: [toWire({ ...card, dirty: 0 })], groupChanges: [] },
     ]);
     expect(await getMeta('dbId')).toBe('db-2');
     expect((await db.cards.get(card.id))!.dirty).toBe(0);
@@ -196,5 +197,41 @@ describe('syncNow', () => {
     await all;
     expect(maxInFlight).toBe(1);
     expect(requests).toHaveLength(2);
+  });
+});
+
+describe('group sync', () => {
+  const serverGroup = {
+    id: '01900000-0000-7000-8000-000000000099',
+    name: 'From server',
+    sortOrder: 1,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    deleted: false,
+  };
+
+  it('pushes dirty groups in groupChanges and marks them clean', async () => {
+    const g = await addGroup({ name: 'Shops' });
+    handler = (req) => ok(req.cursor + req.changes.length + req.groupChanges.length, req.changes, 'db-1', req.groupChanges);
+    await syncNow();
+    expect(requests[0]!.groupChanges.map((x) => x.name)).toEqual(['Shops']);
+    expect((await db.groups.get(g.id))!.dirty).toBe(0);
+  });
+
+  it('applies groups pulled from the server and ignores invalid ones', async () => {
+    handler = () => ok(5, [], 'db-1', [serverGroup, { id: 'nope' }]);
+    await syncNow();
+    expect(await db.groups.get(serverGroup.id)).toMatchObject({ name: 'From server', dirty: 0, deleted: 0 });
+    expect(await db.groups.count()).toBe(1);
+  });
+
+  it('keeps a locally newer group dirty when the server answers with an older one', async () => {
+    const g = await addGroup({ name: 'Mine' });
+    await updateGroup(g.id, { name: 'Mine v2' });
+    handler = () => ok(3, [], 'db-1', [{ ...toWireGroup(g), name: 'Old server copy', updatedAt: '2000-01-01T00:00:00.000Z' }]);
+    await syncNow();
+    const local = (await db.groups.get(g.id))!;
+    expect(local.name).toBe('Mine v2');
+    expect(local.dirty).toBeGreaterThan(0);
   });
 });

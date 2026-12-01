@@ -25,7 +25,7 @@ export function EditCard({ id }: { id: string }) {
   }
 
   async function remove() {
-    if (!confirm(`Delete “${card!.name}”? This also removes it from your other devices.`)) return;
+    if (!confirm(`Move “${card!.name}” to the trash? It also disappears from your other devices; you can restore it in the trash.`)) return;
     await deleteCard(id);
     route('/', true);
   }
@@ -34,6 +34,7 @@ export function EditCard({ id }: { id: string }) {
     name: card.name,
     format: rescanned?.format ?? card.format,
     value: rescanned?.value ?? card.value,
+    groupId: card.groupId ?? null,
     ...(card.color ? { color: card.color } : {}),
     ...(card.notes ? { notes: card.notes } : {}),
   };
@@ -61,7 +62,7 @@ export function EditCard({ id }: { id: string }) {
           }
         >
           <button type="button" class="danger" onClick={remove}>
-            Delete card
+            Move to trash
           </button>
         </CardForm>
       </main>

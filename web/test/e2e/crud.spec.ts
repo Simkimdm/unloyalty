@@ -24,9 +24,16 @@ test('add, view, edit and delete a card', async ({ page }) => {
   await page.getByRole('link', { name: 'Corner Shop Plus' }).click();
   await page.getByRole('link', { name: 'Edit card' }).click();
   page.once('dialog', (dialog) => void dialog.accept());
-  await page.getByRole('button', { name: 'Delete card' }).click();
+  await page.getByRole('button', { name: 'Move to trash' }).click();
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByText('No cards yet.')).toBeVisible();
+
+  // Deleting moves the card to the trash first; it can be restored there.
+  await page.goto('/trash');
+  await expect(page.getByText('Corner Shop Plus')).toBeVisible();
+  await page.getByRole('button', { name: 'Restore' }).click();
+  await page.goto('/');
+  await expect(page.getByRole('link', { name: 'Corner Shop Plus' })).toBeVisible();
 });
 
 test('rejects an invalid number with a clear message', async ({ page }) => {
