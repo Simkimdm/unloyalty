@@ -17,7 +17,8 @@
   "packageManager": "pnpm@10.33.2",
   "pnpm": {
     "overrides": {
-      "workbox-build>glob": "^14.0.6"
+      "workbox-build>glob": "^14.0.6",
+      "terser": ">=5.51.3"
     },
     "auditConfig": {
       "ignoreGhsas": ["GHSA-fc5q-39xc-vjpf"]
