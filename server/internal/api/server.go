@@ -18,6 +18,13 @@ import (
 
 const maxBodyBytes = 1 << 20
 
+// A share lands unasked in the recipient's wallet, so it gets its own limit, separate from
+// login/registration: shareBurst at once, then one every shareRefill, per account and per client IP.
+const (
+	shareBurst  = 10
+	shareRefill = time.Minute
+)
+
 type Options struct {
 	Store   *store.Store
 	Config  config.Config
@@ -30,13 +37,14 @@ type Options struct {
 }
 
 type Server struct {
-	store   *store.Store
-	cfg     config.Config
-	version string
-	web     fs.FS
-	log     *slog.Logger
-	now     func() time.Time
-	limiter *auth.RateLimiter
+	store        *store.Store
+	cfg          config.Config
+	version      string
+	web          fs.FS
+	log          *slog.Logger
+	now          func() time.Time
+	limiter      *auth.RateLimiter
+	shareLimiter *auth.RateLimiter
 }
 
 func New(o Options) *Server {
@@ -49,6 +57,8 @@ func New(o Options) *Server {
 		now:     o.Now,
 		// 5 attempts at once, then one every 12 s (per client IP) for login and registration.
 		limiter: auth.NewRateLimiter(5, 12*time.Second),
+		// Shares: 10 at once, then one a minute, keyed per account and per client IP.
+		shareLimiter: auth.NewRateLimiter(shareBurst, shareRefill),
 	}
 	if s.now == nil {
 		s.now = time.Now
