@@ -25,6 +25,20 @@ const (
 	valueMax = 2000
 )
 
+// maxFutureSkew bounds how far ahead of the server clock a client-supplied timestamp may be.
+// Without this bound a malicious client could set updatedAt far in the future to permanently
+// win last-write-wins conflict resolution, and propagate that via group sharing to other accounts.
+const maxFutureSkew = 5 * time.Minute
+
+// timestampTooFarFuture reports whether a canonical timestamp is more than maxFutureSkew ahead of now.
+func timestampTooFarFuture(ts string, now time.Time) bool {
+	t, err := time.Parse(store.TimeFormat, ts)
+	if err != nil {
+		return false // format errors are caught by validTimestamp
+	}
+	return t.After(now.Add(maxFutureSkew))
+}
+
 var (
 	uuidRE      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	colorRE     = regexp.MustCompile(`^#[0-9a-f]{6}$`)
@@ -39,7 +53,7 @@ func validTimestamp(s string) bool {
 	return err == nil
 }
 
-func validateCard(c store.Card) error {
+func validateCard(c store.Card, now time.Time) error {
 	switch {
 	case !uuidRE.MatchString(c.ID):
 		return fmt.Errorf("invalid id")
@@ -59,14 +73,18 @@ func validateCard(c store.Card) error {
 		return fmt.Errorf("card %s: invalid sortOrder", c.ID)
 	case !validTimestamp(c.CreatedAt) || !validTimestamp(c.UpdatedAt):
 		return fmt.Errorf("card %s: invalid timestamps", c.ID)
+	case timestampTooFarFuture(c.CreatedAt, now) || timestampTooFarFuture(c.UpdatedAt, now):
+		return fmt.Errorf("card %s: timestamps too far in the future", c.ID)
 	case c.LastUsedAt != nil && !validTimestamp(*c.LastUsedAt):
 		return fmt.Errorf("card %s: invalid lastUsedAt", c.ID)
+	case c.LastUsedAt != nil && timestampTooFarFuture(*c.LastUsedAt, now):
+		return fmt.Errorf("card %s: lastUsedAt too far in the future", c.ID)
 	}
 	return nil
 }
 
 // validateGroup mirrors validateCard for a group row (web/src/db/groups.ts validateGroupInput).
-func validateGroup(g store.Group) error {
+func validateGroup(g store.Group, now time.Time) error {
 	switch {
 	case !uuidRE.MatchString(g.ID):
 		return fmt.Errorf("invalid id")
@@ -78,6 +96,8 @@ func validateGroup(g store.Group) error {
 		return fmt.Errorf("group %s: invalid sortOrder", g.ID)
 	case !validTimestamp(g.CreatedAt) || !validTimestamp(g.UpdatedAt):
 		return fmt.Errorf("group %s: invalid timestamps", g.ID)
+	case timestampTooFarFuture(g.CreatedAt, now) || timestampTooFarFuture(g.UpdatedAt, now):
+		return fmt.Errorf("group %s: timestamps too far in the future", g.ID)
 	}
 	return nil
 }

@@ -162,14 +162,15 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, codeBadRequest, fmt.Sprintf("cursor must be ≥ 0 and at most %d changes per request", maxSyncChanges))
 		return
 	}
+	now := s.now()
 	for _, c := range req.Changes {
-		if err := validateCard(c); err != nil {
+		if err := validateCard(c, now); err != nil {
 			writeError(w, http.StatusBadRequest, codeBadRequest, err.Error())
 			return
 		}
 	}
 	for _, g := range req.GroupChanges {
-		if err := validateGroup(g); err != nil {
+		if err := validateGroup(g, now); err != nil {
 			writeError(w, http.StatusBadRequest, codeBadRequest, err.Error())
 			return
 		}
