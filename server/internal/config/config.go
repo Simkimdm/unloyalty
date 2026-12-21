@@ -9,6 +9,7 @@ import (
 )
 
 type Config struct {
+	ListenAddr        string
 	Port              int
 	DataDir           string
 	AllowRegistration bool
@@ -20,6 +21,9 @@ type Config struct {
 func Load(getenv func(string) string) (Config, error) {
 	cfg := Config{Port: 8080, DataDir: "/data", SessionTTL: 90 * 24 * time.Hour}
 	var err error
+	if v := getenv("LISTEN_ADDR"); v != "" {
+		cfg.ListenAddr = v
+	}
 	if v := getenv("PORT"); v != "" {
 		if cfg.Port, err = strconv.Atoi(v); err != nil || cfg.Port < 1 || cfg.Port > 65535 {
 			return cfg, fmt.Errorf("PORT: invalid port %q", v)

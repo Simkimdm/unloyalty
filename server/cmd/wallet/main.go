@@ -35,7 +35,7 @@ commands:
   create-user <username> add an account; password from WALLET_PASSWORD or prompted
   version                print the version
 
-environment: PORT (8080), DATA_DIR (/data), ALLOW_REGISTRATION (false), SESSION_TTL (90d), TRUST_PROXY_HEADERS (false)
+environment: LISTEN_ADDR (all interfaces), PORT (8080), DATA_DIR (/data), ALLOW_REGISTRATION (false), SESSION_TTL (90d), TRUST_PROXY_HEADERS (false)
 `
 
 func main() {
@@ -94,8 +94,14 @@ func serve(cfg config.Config) error {
 	defer stop()
 	go purgeSessions(ctx, st, cfg.SessionTTL, log)
 
+	addr := cfg.ListenAddr
+	if addr == "" {
+		addr = fmt.Sprintf(":%d", cfg.Port)
+	} else if !strings.Contains(addr, ":") {
+		addr = fmt.Sprintf("%s:%d", addr, cfg.Port)
+	}
 	srv := &http.Server{
-		Addr:              fmt.Sprintf(":%d", cfg.Port),
+		Addr:              addr,
 		Handler:           api.New(api.Options{Store: st, Config: cfg, Version: version, Web: webui.FS(), Logger: log}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

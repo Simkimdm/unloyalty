@@ -22,6 +22,10 @@ type harness struct {
 	st  *store.Store
 }
 
+// testNow is the fixed clock for all tests: after every timestamp used in test fixtures,
+// so the maxFutureSkew validation in validateCard/validateGroup accepts them.
+var testNow = time.Date(2027, 6, 1, 12, 0, 0, 0, time.UTC)
+
 func newHarness(t *testing.T, cfg config.Config) *harness {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "wallet.db"))
@@ -37,7 +41,7 @@ func newHarness(t *testing.T, cfg config.Config) *harness {
 		"manifest.webmanifest": {Data: []byte("{}")},
 		"assets/index-abc.js":  {Data: []byte("console.log(1)")},
 	}
-	srv := httptest.NewServer(New(Options{Store: st, Config: cfg, Version: "test", Web: web, Logger: discardLogger()}).Handler())
+	srv := httptest.NewServer(New(Options{Store: st, Config: cfg, Version: "test", Web: web, Logger: discardLogger(), Now: func() time.Time { return testNow }}).Handler())
 	t.Cleanup(func() {
 		srv.Close()
 		st.Close()
@@ -245,6 +249,40 @@ func TestSyncRejectsInvalidCards(t *testing.T) {
 	huge := []byte(`{"cursor":0,"changes":[],"x":"` + strings.Repeat("a", maxBodyBytes) + `"}`)
 	if res := h.do("POST", "/api/sync", token, huge); res.status != http.StatusRequestEntityTooLarge || res.errorCode() != codePayloadTooLarge {
 		t.Errorf("oversized body: %d %s", res.status, res.body)
+	}
+}
+
+func TestSyncRejectsFutureTimestamps(t *testing.T) {
+	h := newHarness(t, config.Config{})
+	token, _ := h.register("alice")
+	// testNow is 2027-06-01T12:00:00Z; maxFutureSkew is 5 minutes.
+	future := testNow.Add(10 * time.Minute).UTC().Format(store.TimeFormat)
+	past := testNow.Add(-time.Hour).UTC().Format(store.TimeFormat)
+
+	// Card with updatedAt too far in the future.
+	c := wireCard(cardID, "Shop", future)
+	if res := h.do("POST", "/api/sync", token, syncRequest{Changes: []store.Card{c}}); res.status != http.StatusBadRequest {
+		t.Errorf("future updatedAt: expected 400, got %d %s", res.status, res.body)
+	}
+
+	// Card with lastUsedAt too far in the future.
+	c = wireCard(cardID, "Shop", past)
+	c.LastUsedAt = &future
+	if res := h.do("POST", "/api/sync", token, syncRequest{Changes: []store.Card{c}}); res.status != http.StatusBadRequest {
+		t.Errorf("future lastUsedAt: expected 400, got %d %s", res.status, res.body)
+	}
+
+	// Group with updatedAt too far in the future.
+	g := wireGroup(groupID, "Shops", future)
+	if res := h.do("POST", "/api/sync", token, syncRequest{GroupChanges: []store.Group{g}}); res.status != http.StatusBadRequest {
+		t.Errorf("future group updatedAt: expected 400, got %d %s", res.status, res.body)
+	}
+
+	// Within the skew window: accepted.
+	ok := testNow.Add(4 * time.Minute).UTC().Format(store.TimeFormat)
+	c = wireCard(cardID, "Shop", ok)
+	if res := h.do("POST", "/api/sync", token, syncRequest{Changes: []store.Card{c}}); res.status != http.StatusOK {
+		t.Errorf("within skew: expected 200, got %d %s", res.status, res.body)
 	}
 }
 

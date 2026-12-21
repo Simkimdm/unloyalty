@@ -27,6 +27,10 @@ services:
     depends_on:
       - tailscale
     environment:
+      # Bind to localhost only: tailscale serve proxies from 127.0.0.1, and binding
+      # to all interfaces would expose :8080 directly on the tailnet, where peers
+      # could spoof X-Forwarded-For to bypass the login rate limiter.
+      LISTEN_ADDR: "127.0.0.1"
       ALLOW_REGISTRATION: "false"
       SESSION_TTL: 90d
       TRUST_PROXY_HEADERS: "true"
